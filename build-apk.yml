@@ -1,0 +1,165 @@
+name: Build Gordiflix TV APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: SDK de Android
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Crear el proyecto
+        run: |
+          D=app/src/main
+          mkdir -p $D/java/com/gordiflix/tv $D/res/drawable $D/res/mipmap-xxhdpi
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "GordiflixTV"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          echo "org.gradle.jvmargs=-Xmx3g" > gradle.properties
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.gordiflix.tv'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.gordiflix.tv'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > $D/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+              <uses-feature android:name="android.software.leanback" android:required="false"/>
+              <application
+                  android:label="Gordiflix"
+                  android:icon="@mipmap/ic_launcher"
+                  android:banner="@drawable/banner"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="landscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > $D/java/com/gordiflix/tv/MainActivity.java <<'EOF'
+          package com.gordiflix.tv;
+
+          import android.app.Activity;
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              static final String URL = "https://gordiflix-tv.pages.dev";
+              WebView web;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  web = new WebView(this);
+                  web.setBackgroundColor(Color.parseColor("#05080a"));
+                  setContentView(web);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                  web.setWebViewClient(new WebViewClient());
+                  web.setWebChromeClient(new WebChromeClient());
+                  web.requestFocus();
+                  web.loadUrl(URL);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack();
+                  else super.onBackPressed();
+              }
+
+              @Override protected void onPause() { super.onPause(); web.onPause(); }
+              @Override protected void onResume() { super.onResume(); web.onResume(); }
+              @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
+          }
+          EOF
+
+      - name: Iconos
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq imagemagick
+          D=app/src/main/res
+          curl -fsSL https://i.postimg.cc/mDrsRmMW/1778522196336.png -o logo.png || convert -size 512x512 xc:'#C00000' logo.png
+          convert logo.png -resize 192x192 -background '#05080a' -gravity center -extent 192x192 $D/mipmap-xxhdpi/ic_launcher.png
+          convert logo.png -resize x140 -background '#05080a' -gravity center -extent 320x180 $D/drawable/banner.png
+
+      - name: Compilar
+        run: gradle assembleDebug --no-daemon
+
+      - name: Preparar APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk gordiflix-tv.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gordiflix-tv
+          path: gordiflix-tv.apk
+
+      - name: Publicar enlace de descarga
+        run: |
+          gh release create "v$GITHUB_RUN_NUMBER" gordiflix-tv.apk \
+            --title "Gordiflix TV $GITHUB_RUN_NUMBER" \
+            --notes "APK para Android TV" --latest
